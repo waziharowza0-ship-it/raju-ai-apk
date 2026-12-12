@@ -30,7 +30,7 @@ jobs:
           find project -maxdepth 3 -type f | head -40
       - name: Build debug APK
         working-directory: project/raju_work
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon assembleDebug -Pkotlin.jvm.target.validation.mode=warning
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

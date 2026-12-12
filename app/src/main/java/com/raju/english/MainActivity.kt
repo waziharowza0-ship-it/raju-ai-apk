@@ -42,7 +42,7 @@ private val Blue = Color(0xFF4568F5)
 private val Pale = Color(0xFFF3F6FF)
 
 // Set this to your deployed HTTPS backend URL before building the release APK.
-private const val API_BASE_URL = "https://YOUR-BACKEND-DOMAIN.example.com"
+private const val API_BASE_URL = "https://raju-ai-apk.onrender.com"
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null

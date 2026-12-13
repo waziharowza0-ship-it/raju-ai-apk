@@ -1,18 +1,24 @@
 package com.raju.english
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,11 +30,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,6 +52,7 @@ private const val API_BASE_URL = "https://raju-ai-apk.onrender.com"
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
+    private var speaking by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,9 +65,23 @@ class MainActivity : ComponentActivity() {
                 )
                 val voice = tts?.voices?.firstOrNull { it.name in maleVoices }
                 if (voice != null) tts?.voice = voice else tts?.setPitch(0.75f)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        runOnUiThread { speaking = true }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        runOnUiThread { speaking = false }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        runOnUiThread { speaking = false }
+                    }
+                })
             }
         }
-        setContent { RajuTutorApp(onSpeak = { speak(it) }) }
+        setContent { RajuTutorApp(onSpeak = { speak(it) }, speaking = speaking) }
     }
 
     private fun speak(text: String) {
@@ -111,7 +132,51 @@ private suspend fun askTutor(userText: String, history: String): TutorReply = wi
 }
 
 @Composable
-fun RajuTutorApp(onSpeak: (String) -> Unit) {
+fun TeacherVideo(speaking: Boolean) {
+    val context = LocalContext.current
+    val glowTransition = rememberInfiniteTransition(label = "glow")
+    val glow by glowTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "glowAlpha"
+    )
+    val glowAlpha = if (speaking) glow else 0.15f
+
+    Box(
+        modifier = Modifier
+            .background(Blue.copy(alpha = glowAlpha), RoundedCornerShape(26.dp))
+            .padding(6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .width(200.dp)
+                .aspectRatio(480f / 592f)
+                .clip(RoundedCornerShape(20.dp)),
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    setVideoURI(Uri.parse("android.resource://${ctx.packageName}/${R.raw.teacher_loop}"))
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = true
+                        mp.setVolume(0f, 0f)
+                        seekTo(100)
+                    }
+                }
+            },
+            update = { view ->
+                if (speaking) {
+                    if (!view.isPlaying) view.start()
+                } else {
+                    if (view.isPlaying) view.pause()
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
     var heard by remember { mutableStateOf("") }
     var corrected by remember { mutableStateOf("তোমার ইংরেজি বলার পর এখানে সংশোধন দেখাবে।") }
     var explanation by remember { mutableStateOf("") }
@@ -161,12 +226,7 @@ fun RajuTutorApp(onSpeak: (String) -> Unit) {
             Spacer(Modifier.height(18.dp))
             Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(26.dp)) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Image(
-                        painter = painterResource(R.drawable.raju_profile),
-                        contentDescription = "Raju profile photo",
-                        modifier = Modifier.size(118.dp).clip(CircleShape),
-                        contentScale = ContentScale.Crop
-                    )
+                    TeacherVideo(speaking = speaking)
                     Spacer(Modifier.height(12.dp))
                     Text("Your personal AI English coach", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Text("Speak naturally. Learn from every mistake.", color = Color(0xFFD9E1FF), fontSize = 13.sp)
@@ -215,25 +275,3 @@ fun RajuTutorApp(onSpeak: (String) -> Unit) {
                     Column(Modifier.padding(16.dp)) {
                         Text("তুমি বলেছ", color = Color.Gray, fontWeight = FontWeight.Bold)
                         Text(heard, color = Navy, fontSize = 18.sp)
-                        Divider(Modifier.padding(vertical = 10.dp))
-                        Text("সঠিক বাক্য", color = Blue, fontWeight = FontWeight.Bold)
-                        Text(corrected, color = Navy, fontSize = 18.sp)
-                        TextButton(onClick = { onSpeak(pronunciation.ifBlank { corrected }) }) {
-                            Icon(Icons.Default.VolumeUp, contentDescription = null)
-                            Text("সঠিক উচ্চারণ শুনুন")
-                        }
-                        Text("কেন ভুল হয়েছে", color = Blue, fontWeight = FontWeight.Bold)
-                        Text(explanation, color = Navy)
-                        Spacer(Modifier.height(8.dp))
-                        Text("বাংলা অর্থ ও ব্যাখ্যা", color = Color.Gray, fontWeight = FontWeight.Bold)
-                        Text(bengali, color = Navy)
-                    }
-                }
-            }
-            Spacer(Modifier.height(22.dp))
-            Text("Created by Raju", color = Navy, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
-            Text("Practice a little every day.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}

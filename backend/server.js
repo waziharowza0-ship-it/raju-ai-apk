@@ -11,37 +11,39 @@ app.post('/api/tutor/chat', async (req, res) => {
     if (typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'message is required' });
     }
-    if (!process.env.OPENAI_API_KEY) {
-      return res.status(503).json({ error: 'Server is missing OPENAI_API_KEY' });
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({ error: 'Server is missing GEMINI_API_KEY' });
     }
 
-    const instructions = `You are RAJU AI, a patient, friendly English-speaking tutor for a Bengali-speaking beginner. Speak to the learner in simple natural English, one short turn at a time. Evaluate the learner's latest spoken English. Correct grammar and word choice without shaming them. If the sentence is already correct, say so and offer a more natural alternative only if useful. Explain the key mistake in simple Bangla. Give a faithful Bengali meaning. Include a short natural next question or prompt to continue the conversation. Do not claim to evaluate accent or exact pronunciation from text transcription; you only receive a transcript. Return ONLY valid JSON with these exact keys: reply, corrected, explanation, bengali, pronunciation_text. All values must be strings. reply is the next thing the tutor should say in simple English. corrected is the best corrected English version of the learner's sentence. explanation is a concise Bangla explanation of mistakes or why it is correct. bengali is the Bengali meaning. pronunciation_text must equal corrected exactly.`;
+    const instructions = `You are RAJU AI, a patient, friendly English-speaking tutor for a Bengali-speaking beginner. Reply ONLY with one JSON object with these string keys: "reply" (a short friendly English reply that continues the conversation and asks one simple follow-up question), "corrected" (the learner's sentence corrected in natural English; if already correct, repeat it), "explanation" (a short simple explanation in Bengali of what was wrong, or praise if correct), "bengali" (the Bengali meaning of the corrected sentence), "pronunciation_text" (the corrected sentence to read aloud). No markdown, no extra text.`;
 
-    const response = await fetch('https://api.openai.com/v1/responses', {
+    const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const prompt = `Recent conversation:\n${String(history).slice(-5000)}\n\nLearner's latest sentence (transcribed from speech): ${message}`;
+
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+        'x-goog-api-key': process.env.GEMINI_API_KEY,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || 'gpt-6-luna',
-        instructions,
-        input: `Recent conversation:\n${String(history).slice(-5000)}\n\nLearner's latest sentence (transcribed from speech): ${message.trim()}`,
-        max_output_tokens: 500
+        systemInstruction: { parts: [{ text: instructions }] },
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: 600, responseMimeType: 'application/json' }
       })
     });
 
     const data = await response.json();
     if (!response.ok) {
-      console.error('OpenAI API error:', data);
+      console.error('Gemini API error:', JSON.stringify(data));
       return res.status(502).json({ error: 'AI provider request failed' });
     }
-    const outputText = (data.output || [])
-      .filter(item => item.type === 'message')
-      .flatMap(item => item.content || [])
-      .filter(item => item.type === 'output_text')
-      .map(item => item.text)
-      .join('\n').trim();
+
+    const outputText = (data.candidates?.[0]?.content?.parts || [])
+      .map(part => part.text || '')
+      .join('\n')
+      .trim();
 
     const jsonStart = outputText.indexOf('{');
     const jsonEnd = outputText.lastIndexOf('}');

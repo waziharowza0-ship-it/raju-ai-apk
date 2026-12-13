@@ -47,7 +47,6 @@ private val Navy = Color(0xFF101B35)
 private val Blue = Color(0xFF4568F5)
 private val Pale = Color(0xFFF3F6FF)
 
-// Set this to your deployed HTTPS backend URL before building the release APK.
 private const val API_BASE_URL = "https://raju-ai-apk.onrender.com"
 
 class MainActivity : ComponentActivity() {
@@ -133,7 +132,6 @@ private suspend fun askTutor(userText: String, history: String): TutorReply = wi
 
 @Composable
 fun TeacherVideo(speaking: Boolean) {
-    val context = LocalContext.current
     val glowTransition = rememberInfiniteTransition(label = "glow")
     val glow by glowTransition.animateFloat(
         initialValue = 0.25f,
@@ -275,3 +273,25 @@ fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
                     Column(Modifier.padding(16.dp)) {
                         Text("তুমি বলেছ", color = Color.Gray, fontWeight = FontWeight.Bold)
                         Text(heard, color = Navy, fontSize = 18.sp)
+                        Divider(Modifier.padding(vertical = 10.dp))
+                        Text("সঠিক বাক্য", color = Blue, fontWeight = FontWeight.Bold)
+                        Text(corrected, color = Navy, fontSize = 18.sp)
+                        TextButton(onClick = { onSpeak(pronunciation.ifBlank { corrected }) }) {
+                            Icon(Icons.Default.VolumeUp, contentDescription = null)
+                            Text("সঠিক উচ্চারণ শুনুন")
+                        }
+                        Text("কেন ভুল হয়েছে", color = Blue, fontWeight = FontWeight.Bold)
+                        Text(explanation, color = Navy)
+                        Spacer(Modifier.height(8.dp))
+                        Text("বাংলা অর্থ ও ব্যাখ্যা", color = Color.Gray, fontWeight = FontWeight.Bold)
+                        Text(bengali, color = Navy)
+                    }
+                }
+            }
+            Spacer(Modifier.height(22.dp))
+            Text("Created by Raju", color = Navy, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Text("Practice a little every day.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

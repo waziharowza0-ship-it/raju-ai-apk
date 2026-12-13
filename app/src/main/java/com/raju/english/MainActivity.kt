@@ -1,6 +1,7 @@
 package com.raju.english
 
 import android.content.Intent
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -30,17 +31,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 
 private val Navy = Color(0xFF101B35)
@@ -51,6 +54,9 @@ private const val API_BASE_URL = "https://raju-ai-apk.onrender.com"
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
+    private var ttsDone: (() -> Unit)? = null
+    private var player: MediaPlayer? = null
+    private var speakId = 0
     private var speaking by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,25 +76,118 @@ class MainActivity : ComponentActivity() {
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        runOnUiThread { speaking = false }
+                        runOnUiThread {
+                            speaking = false
+                            val done = ttsDone
+                            ttsDone = null
+                            done?.invoke()
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        runOnUiThread { speaking = false }
+                        runOnUiThread {
+                            speaking = false
+                            val done = ttsDone
+                            ttsDone = null
+                            done?.invoke()
+                        }
                     }
                 })
             }
         }
-        setContent { RajuTutorApp(onSpeak = { speak(it) }, speaking = speaking) }
+        setContent {
+            RajuTutorApp(
+                onSpeak = { text, done -> speak(text, done) },
+                onStop = { stopSpeaking() },
+                speaking = speaking
+            )
+        }
     }
 
-    private fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "raju_tutor")
+    private fun stopSpeaking() {
+        speakId++
+        player?.release()
+        player = null
+        tts?.stop()
+        ttsDone = null
+        speaking = false
+    }
+
+    private suspend fun fetchVoice(text: String): File? = withContext(Dispatchers.IO) {
+        try {
+            val url = URL("$API_BASE_URL/api/tutor/speak?text=" + URLEncoder.encode(text, "UTF-8"))
+            val c = url.openConnection() as HttpURLConnection
+            c.connectTimeout = 20000
+            c.readTimeout = 60000
+            if (c.responseCode !in 200..299) {
+                c.disconnect()
+                return@withContext null
+            }
+            val f = File(cacheDir, "voice_" + System.currentTimeMillis() + ".wav")
+            c.inputStream.use { input -> f.outputStream().use { output -> input.copyTo(output) } }
+            c.disconnect()
+            f
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun speakWithPhone(text: String, done: () -> Unit) {
+        val engine = tts
+        if (engine == null) {
+            speaking = false
+            done()
+            return
+        }
+        ttsDone = done
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "raju_tutor")
+    }
+
+    private fun speak(text: String, done: () -> Unit) {
+        stopSpeaking()
+        val id = speakId
+        speaking = true
+        lifecycleScope.launch {
+            val file = fetchVoice(text)
+            if (id != speakId) {
+                file?.delete()
+                return@launch
+            }
+            if (file == null) {
+                speakWithPhone(text, done)
+                return@launch
+            }
+            try {
+                val mp = MediaPlayer()
+                player = mp
+                mp.setDataSource(file.absolutePath)
+                mp.setOnCompletionListener {
+                    speaking = false
+                    it.release()
+                    if (player === it) player = null
+                    file.delete()
+                    done()
+                }
+                mp.setOnErrorListener { m, _, _ ->
+                    speaking = false
+                    m.release()
+                    if (player === m) player = null
+                    file.delete()
+                    done()
+                    true
+                }
+                mp.prepare()
+                mp.start()
+            } catch (e: Exception) {
+                speaking = false
+                done()
+            }
+        }
     }
 
     override fun onDestroy() {
-        tts?.stop()
+        stopSpeaking()
         tts?.shutdown()
         super.onDestroy()
     }
@@ -119,7 +218,7 @@ private suspend fun askTutor(userText: String, history: String): TutorReply = wi
         if (connection.responseCode !in 200..299) throw IllegalStateException("Backend error: $responseText")
         val json = JSONObject(responseText)
         TutorReply(
-            reply = json.optString("reply", "Good effort! Let's try another sentence."),
+            reply = json.optString("reply", "ভালো চেষ্টা! আরেকটা বাক্য বলো।"),
             corrected = json.optString("corrected", userText),
             explanation = json.optString("explanation", "Keep practicing."),
             bengali = json.optString("bengali", "আরও অনুশীলন করো।"),
@@ -174,35 +273,51 @@ fun TeacherVideo(speaking: Boolean) {
 }
 
 @Composable
-fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
+fun RajuTutorApp(onSpeak: (String, () -> Unit) -> Unit, onStop: () -> Unit, speaking: Boolean) {
     var heard by remember { mutableStateOf("") }
     var corrected by remember { mutableStateOf("তোমার ইংরেজি বলার পর এখানে সংশোধন দেখাবে।") }
     var explanation by remember { mutableStateOf("") }
     var bengali by remember { mutableStateOf("তোমার কথার বাংলা ব্যাখ্যা এখানে আসবে।") }
-    var nextReply by remember { mutableStateOf("Hello! I'm Raju, your English coach. What is your name?") }
+    var nextReply by remember { mutableStateOf("হ্যালো! আমি রাজু, তোমার ইংরেজি শিক্ষক। তোমার নাম কী? ইংরেজিতে বলো: My name is...") }
     var pronunciation by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("প্রস্তুত — মাইক্রোফোনে ইংরেজিতে উত্তর দাও।") }
+    var status by remember { mutableStateOf("প্রস্তুত — স্বয়ংক্রিয় কথোপকথন শুরু করো।") }
     var loading by remember { mutableStateOf(false) }
+    var autoMode by remember { mutableStateOf(false) }
     var conversationHistory by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val listenHolder = remember { arrayOf<() -> Unit>({}) }
 
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-        if (spoken.isNotBlank()) {
+        if (spoken.isBlank()) {
+            autoMode = false
+            status = "কথা শোনা যায়নি। আবার শুরু করো।"
+        } else {
             heard = spoken
             loading = true
             status = "AI শিক্ষক তোমার কথা বিশ্লেষণ করছে..."
             scope.launch {
                 try {
-                    val resultFromAi = askTutor(spoken, conversationHistory)
-                    corrected = resultFromAi.corrected
-                    explanation = resultFromAi.explanation
-                    bengali = resultFromAi.bengali
-                    nextReply = resultFromAi.reply
-                    pronunciation = resultFromAi.pronunciation
-                    conversationHistory = (conversationHistory + "\nStudent: " + spoken + "\nTutor: " + resultFromAi.reply).takeLast(2000)
-                    status = "উত্তর তৈরি! সঠিক বাক্যটি শুনে আবার বলো।"
+                    val r = askTutor(spoken, conversationHistory)
+                    corrected = r.corrected
+                    explanation = r.explanation
+                    bengali = r.bengali
+                    nextReply = r.reply
+                    pronunciation = r.pronunciation
+                    conversationHistory = (conversationHistory + "\nStudent: " + spoken + "\nTutor: " + r.reply).takeLast(2000)
+                    if (autoMode) {
+                        status = "শিক্ষক কথা বলছেন..."
+                        onSpeak(r.reply) {
+                            if (autoMode) {
+                                status = "এবার তুমি বলো..."
+                                listenHolder[0]()
+                            }
+                        }
+                    } else {
+                        status = "উত্তর তৈরি! সঠিক বাক্যটি শুনে আবার বলো।"
+                    }
                 } catch (e: Exception) {
+                    autoMode = false
                     status = "AI সার্ভারে সংযোগ হয়নি। ইন্টারনেট ও Backend URL পরীক্ষা করো।"
                     explanation = e.message ?: "Connection failed"
                 } finally {
@@ -210,6 +325,15 @@ fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
                 }
             }
         }
+    }
+
+    listenHolder[0] = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in English")
+        }
+        speechLauncher.launch(intent)
     }
 
     MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Pale)) {
@@ -229,7 +353,7 @@ fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
                     Text("Your personal AI English coach", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Text("Speak naturally. Learn from every mistake.", color = Color(0xFFD9E1FF), fontSize = 13.sp)
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick = { onSpeak(nextReply) }, colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
+                    Button(onClick = { onSpeak(nextReply) {} }, colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
                         Icon(Icons.Default.VolumeUp, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text("শিক্ষকের কথা শুনুন")
@@ -244,15 +368,32 @@ fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
                     Text("“$nextReply”", color = Navy, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(10.dp))
                     Text(status, color = Navy)
+                    Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in English")
+                            if (autoMode) {
+                                autoMode = false
+                                onStop()
+                                status = "কথোপকথন বন্ধ।"
+                            } else {
+                                autoMode = true
+                                status = "শিক্ষক কথা বলছেন..."
+                                onSpeak(nextReply) {
+                                    if (autoMode) {
+                                        status = "এবার তুমি বলো..."
+                                        listenHolder[0]()
+                                    }
+                                }
                             }
-                            speechLauncher.launch(intent)
                         },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (autoMode) Color(0xFFD64545) else Navy)
+                    ) {
+                        Text(if (autoMode) "কথোপকথন বন্ধ করুন" else "স্বয়ংক্রিয় কথোপকথন শুরু করুন")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { listenHolder[0]() },
                         enabled = !loading,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = Blue)
@@ -276,7 +417,7 @@ fun RajuTutorApp(onSpeak: (String) -> Unit, speaking: Boolean) {
                         Divider(Modifier.padding(vertical = 10.dp))
                         Text("সঠিক বাক্য", color = Blue, fontWeight = FontWeight.Bold)
                         Text(corrected, color = Navy, fontSize = 18.sp)
-                        TextButton(onClick = { onSpeak(pronunciation.ifBlank { corrected }) }) {
+                        TextButton(onClick = { onSpeak(pronunciation.ifBlank { corrected }) {} }) {
                             Icon(Icons.Default.VolumeUp, contentDescription = null)
                             Text("সঠিক উচ্চারণ শুনুন")
                         }
